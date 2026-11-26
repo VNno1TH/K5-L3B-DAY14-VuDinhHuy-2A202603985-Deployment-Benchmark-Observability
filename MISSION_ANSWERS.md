@@ -394,3 +394,34 @@ Total messages: 10
 ```
 
 - **Giải thích:** 5 request trong cùng một `session_id` được Nginx điều phối lần lượt qua cả 3 instance (`instance-5c51b8`, `instance-f1945c`, `instance-d1a99a`), nhưng khi gọi `GET /chat/{session_id}/history` vẫn còn đầy đủ cả **10 messages** (5 lượt hỏi/đáp) vì state nằm chung ở Redis. Sau khi kiểm tra đã dọn dẹp stack bằng `docker compose -p k5-day14-scaling down -v`.
+
+---
+
+## Part 6: Final Project (`06-lab-complete/`)
+
+### Kết quả kiểm tra `python check_production_ready.py` (chế độ đầy đủ có Docker)
+
+- Image size: **238 MB** (< 500 MB)
+- `docker stop`: **exit code 0, 1.3s** (< 10s)
+- Kết quả tổng hợp: **43/43 checks passed — PASS 12/12**
+
+```text
+================================================================
+  📋 Checklist Deliverable
+     ✅ Dockerfile (multi-stage, < 500 MB)
+     ✅ docker-compose.yml (agent + redis)
+     ✅ .dockerignore
+     ✅ Health check endpoint (GET /health)
+     ✅ Readiness endpoint (GET /ready)
+     ✅ API Key authentication
+     ✅ Rate limiting
+     ✅ Cost guard
+     ✅ Config từ environment variables
+     ✅ Structured logging
+     ✅ Graceful shutdown
+     ✅ Public URL ready (Railway / Render config)
+----------------------------------------------------------------
+  Result: 12/12 tiêu chí đạt · 43/43 checks passed
+  🎉 PASS 12/12 — PRODUCTION READY! Deploy nào!
+================================================================
+```
