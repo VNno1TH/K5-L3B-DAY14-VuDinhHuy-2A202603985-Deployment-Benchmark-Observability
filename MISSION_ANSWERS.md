@@ -194,3 +194,80 @@ X-XSS-Protection: 1; mode=block
 
 {"answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé."}
 ```
+
+---
+
+## Part 4: API Security
+
+### Exercise 4.1: API Key Authentication (`04-api-gateway/develop/app.py`)
+
+- **API key được kiểm tra ở đâu?**
+  - Biến `API_KEY = os.getenv("AGENT_API_KEY", "demo-key-change-in-production")` (dòng 35) và `api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)` (dòng 36).
+  - Hàm dependency `verify_api_key` (dòng 39–54) được gắn vào route `/ask` qua `_key: str = Depends(verify_api_key)` (dòng 70).
+- **Điều gì xảy ra nếu thiếu hoặc sai key?**
+  - Thiếu header `X-API-Key` → trả về HTTP `401` (`Missing API key. Include header: X-API-Key: <your-key>`).
+  - Có header nhưng sai giá trị → trả về HTTP `403` (`Invalid API key.`).
+- **Làm sao rotate key mà không gián đoạn?**
+  - Hỗ trợ danh sách các key hợp lệ (vd `AGENT_API_KEYS` chứa cả key cũ và key mới trong thời gian chuyển đổi), cập nhật client sang key mới, rồi mới gỡ key cũ khỏi env và restart/reload service.
+
+**Kết quả test thực tế (`AGENT_API_KEY=secret-key-123 python app.py`):**
+
+```text
+# Không có key
+$ curl -i -X POST http://localhost:8000/ask -H "Content-Type: application/json" -d '{"question": "Hello"}'
+HTTP/1.1 401 Unauthorized
+{"detail":"Missing API key. Include header: X-API-Key: <your-key>"}
+
+# Sai key
+$ curl -i -X POST http://localhost:8000/ask -H "X-API-Key: wrong-key" -H "Content-Type: application/json" -d '{"question": "Hello"}'
+HTTP/1.1 403 Forbidden
+{"detail":"Invalid API key."}
+
+# Đúng key
+$ curl -i -X POST http://localhost:8000/ask -H "X-API-Key: secret-key-123" -H "Content-Type: application/json" -d '{"question": "Hello"}'
+HTTP/1.1 200 OK
+{"question":"Hello","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic."}
+```
+
+---
+
+### Exercise 4.2 & 4.3: JWT Authentication & Rate Limiting (`04-api-gateway/production/`)
+
+**Phân tích luồng JWT (`auth.py`) và Rate Limiter (`rate_limiter.py`):**
+- **JWT flow:** Client gửi `username`/`password` tới `POST /auth/token` → server kiểm tra `authenticate_user` và ký JWT HS256 (`sub`, `role`, `iat`, `exp` 60 phút) bằng `JWT_SECRET` → các request tới `/ask` gửi `Authorization: Bearer <token>` để `verify_token` giải mã và xác thực chữ ký mà không cần tra database.
+- **Algorithm của Rate Limiter:** **Sliding Window Counter** (trong `rate_limiter.py` bản demo dùng `collections.deque` lưu timestamp trong RAM; lên production đa worker/đa instance phải chuyển sang **Redis sorted set** với `ZREMRANGEBYSCORE`, `ZCARD`, `ZADD`, `EXPIRE`).
+- **Giới hạn request/phút:** Tài khoản `user` (`student`) giới hạn **10 requests / 60 giây** (`rate_limiter_user`); tài khoản `admin` (`teacher`) giới hạn **100 requests / 60 giây** (`rate_limiter_admin`).
+- **Cách phân quyền / bypass limit cho admin:** Trong `app.py` (dòng 141), server đọc `role` từ payload JWT và chọn `rate_limiter_admin` nếu `role == "admin"`, ngược lại dùng `rate_limiter_user` (hoặc có thể `return` sớm bỏ qua bước check nếu muốn admin không giới hạn).
+
+**Kết quả test thực tế với tài khoản `student` / `demo123` (token đã che):**
+
+```text
+# Gọi /ask khi không có JWT → 401
+$ curl -i -X POST http://localhost:8000/ask -H "Content-Type: application/json" -d '{"question": "Hello"}'
+HTTP/1.1 401 Unauthorized
+{"detail":"Authentication required. Include: Authorization: Bearer <token>"}
+
+# Đăng nhập lấy JWT tại POST /auth/token → 200
+HTTP/1.1 200 OK
+{"access_token":"eyJhbGciOiJIUzI1...***","token_type":"bearer","expires_in_minutes":60}
+
+# Gửi liên tiếp 12 request với Authorization: Bearer eyJhbGciOiJIUzI1...***
+Request  1: HTTP 200 -> {"question":"Test 1","answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé.","usage":{"requests_remaining":9,"budget_remaining_usd":1.6e-05}}
+Request  2..9: HTTP 200
+Request 10: HTTP 200 -> {"question":"Test 10","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic.","usage":{"requests_remaining":0,"budget_remaining_usd":0.000193}}
+Request 11: HTTP 429 Too Many Requests (Retry-After: 59) -> {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":59}}
+Request 12: HTTP 429 Too Many Requests (Retry-After: 59) -> {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":59}}
+
+# Kiểm tra usage qua GET /me/usage → 200
+{"user_id":"student","date":"2026-11-26","requests":10,"input_tokens":40,"output_tokens":312,"cost_usd":0.000193,"budget_usd":1.0,"budget_remaining_usd":0.999807,"budget_used_pct":0.0}
+```
+
+---
+
+### Exercise 4.4: Cách triển khai Cost Guard (`04-api-gateway/production/cost_guard.py`)
+
+- **Tại sao cần cả Rate Limit và Cost Guard:** Rate limit chặn gọi quá nhanh (bảo vệ CPU/network/QPS), còn Cost Guard giới hạn **tổng tiền tiêu thụ** (bảo vệ ngân sách LLM API khi một câu hỏi dài hoặc output dài tốn nhiều token dù tần suất gọi thấp).
+- **Cơ chế hoạt động trong `cost_guard.py`:**
+  1. **Trước khi gọi LLM (`check_budget`):** Kiểm tra tổng chi phí toàn cục (`global_daily_budget_usd = $10/ngày` → vượt trả `503`) và chi phí của user (`daily_budget_usd = $1/ngày` → vượt trả `402 Payment Required`), đồng thời ghi log cảnh báo khi đạt `80%` ngân sách (`warn_at_pct = 0.8`).
+  2. **Sau khi gọi LLM (`record_usage`):** Tính chi phí theo số token: `cost = (input_tokens / 1000) * 0.00015 + (output_tokens / 1000) * 0.0006`, cộng dồn vào bản ghi trong ngày.
+- **Triển khai cho production (stateless với Redis):** Thay `_records` in-memory bằng key trong Redis theo chu kỳ (vd `budget:daily:{user_id}:{YYYY-MM-DD}` hoặc `budget:{user_id}:{YYYY-MM}`), đọc bằng `GET` trước khi gọi LLM, cộng dồn nguyên tử bằng `INCRBYFLOAT` sau khi gọi LLM và đặt `EXPIRE` (vd 2 ngày cho daily hoặc 32 ngày cho monthly) để tự reset sang chu kỳ mới.
