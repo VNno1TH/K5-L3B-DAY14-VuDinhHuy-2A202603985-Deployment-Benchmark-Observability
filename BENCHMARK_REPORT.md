@@ -99,6 +99,12 @@ Chạy `--requests 300 --concurrency 20` khi thay đổi `MOCK_SLOW_RATE` (`repo
 - [x] Một trace lỗi trong Jaeger (có event `exception`): [`screenshots/jaeger-error-trace.png`](screenshots/jaeger-error-trace.png)
 - [x] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**: [`screenshots/prometheus-alert-firing.png`](screenshots/prometheus-alert-firing.png)
 
+**Trả lời Exercise 7.4 (Quan sát Grafana & Nginx):**
+1. **p95 và avg & khoảng cách giữa chúng:** Ở trạng thái bình thường (`MOCK_SLOW_RATE=0.03`), `avg` khoảng `~220–240 ms` và `p95` khoảng `~250–290 ms`; khi bật chaos (`MOCK_SLOW_RATE=0.3`), `p95` vọt lên `1.89 s` (`1890 ms`) trong khi `avg` chỉ ở mức `~700–800 ms`. Khoảng cách lớn giữa `p95` và `avg` cho thấy phân phối latency lệch phải (right-skewed / có tail latency): đa số request nhanh kéo `avg` xuống thấp, nhưng 5–30% request chậm khiến trải nghiệm nhóm người dùng ở đuôi phân phối bị trễ gần 2 giây.
+2. **Panel "Requests/s theo instance":** Có — trên Grafana ([`screenshots/grafana-dashboard.png`](screenshots/grafana-dashboard.png)), khi cả 2 instance (`172.21.0.2:8000` và `172.21.0.3:8000`) cùng chạy, hai đường RPS chồng khít nhau (~`18 req/s` mỗi instance) nhờ cơ chế round-robin của Nginx `upstream agent_cluster`.
+3. **Vì sao input tokens/s thường lớn hơn output tokens/s:** Trong agent `v2` (RAG), mỗi request gửi vào LLM không chỉ có câu hỏi của user mà còn kèm **system prompt + đoạn context lấy từ retrieval**, nên số input token thường lớn hơn output token (câu trả lời ngắn gọn của agent). *(Lưu ý: riêng ở cấu hình `mock-llm-large` hoặc câu trả lời dài hơn context ngắn thì output/input có thể gần nhau hoặc đảo nhẹ tùy độ dài mock response).*
+4. **`curl http://localhost:8080/metrics` trả về gì? Vì sao?** Trả về **HTTP `404 Not Found`**. Trong `nginx/nginx.conf`, block `location = /metrics { return 404; }` chủ động chặn truy cập `/metrics` từ bên ngoài; chỉ Prometheus trong mạng Docker nội bộ (`obs_net`) mới scrape trực tiếp `agent:8000/metrics` để tránh lộ thông tin hệ thống, route và lưu lượng ra public.
+
 ### 4.2 Thí nghiệm "phá hệ thống"
 
 | # | Thay đổi | Alert nào firing | Thời gian từ lúc đổi → firing | Panel nào phản ánh rõ nhất |
