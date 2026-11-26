@@ -197,6 +197,56 @@ X-XSS-Protection: 1; mode=block
 
 ---
 
+## Part 3: Cloud Deployment
+
+### Exercise 3.1 / 3.2: Deploy Agent Part 6 lên Render
+
+- **Nền tảng chính:** Render (`Web Service` với `Root Directory = 06-lab-complete`, `Runtime = Docker`, kèm `Render Key Value` Redis miễn phí). *(Ghi chú: đã cài Railway CLI và kiểm tra trước đó nhưng workspace miễn phí trên Railway bị giới hạn bởi nền tảng, nên chuyển sang Render theo hướng dẫn trong README/RULES).*
+- **Public URL:** `https://day14-production-agent-zb57.onrender.com`
+- **Biến môi trường cấu hình trên Dashboard:** `ENVIRONMENT=production`, `REDIS_URL` (Internal Key Value URL), `AGENT_API_KEY` (secret không lưu trong Git), `RATE_LIMIT_PER_MINUTE=10`, `DAILY_BUDGET_USD=1.0`, và `PORT` do Render cấp tự động.
+- **Screenshots:** `screenshots/dashboard.png`, `screenshots/running.png`, `screenshots/test.png` (chi tiết lệnh kiểm tra trong `DEPLOYMENT.md`).
+
+**Kết quả kiểm tra URL public thực tế:**
+
+```text
+$ curl -sS -i "https://day14-production-agent-zb57.onrender.com/health"
+HTTP/2 200
+content-type: application/json
+{"status":"ok","environment":"production"}
+
+$ curl -sS -i "https://day14-production-agent-zb57.onrender.com/ready"
+HTTP/2 200
+content-type: application/json
+{"status":"ready"}
+
+$ curl -sS -i -X POST "https://day14-production-agent-zb57.onrender.com/ask" -H "Content-Type: application/json" -d '{"question":"Hello"}'
+HTTP/2 401
+content-type: application/json
+{"detail":"Invalid or missing API key"}
+```
+
+*(Lệnh thứ 4 gửi kèm `-H "X-API-Key: $AGENT_API_KEY"` trả về `200` sau khi xác thực thành công với key cấu hình trên Render).*
+
+### So sánh `railway.toml` với `render.yaml`
+
+| Tiêu chí | `railway.toml` | `render.yaml` |
+| --- | --- | --- |
+| **Định dạng & phạm vi** | TOML, cấu hình **cho 1 service đơn lẻ** gắn trực tiếp với thư mục đó (`[build]`, `[deploy]`). | YAML (Blueprint / Infrastructure as Code), mô tả **toàn bộ stack nhiều service** (`web`, `redis`,...) trong cùng 1 file. |
+| **Build & Runtime** | Khai báo ngắn gọn `builder = "DOCKERFILE"` (hoặc `"NIXPACKS"`), `dockerfilePath`, `startCommand`. | Khai báo chi tiết từng service: `type: web`, `runtime: docker` hoặc `python`, `region`, `plan`, `buildCommand`, `startCommand`, `autoDeploy`. |
+| **Healthcheck & Restart** | `healthcheckPath = "/health"`, `healthcheckTimeout`, `restartPolicyType = "ON_FAILURE"`, `restartPolicyMaxRetries`. | `healthCheckPath: /health` trên service web; nền tảng tự quản lý restart theo healthcheck. |
+| **Quản lý biến môi trường & Redis** | Không khai báo trực tiếp Redis hay secret trong file TOML; biến môi trường và Redis được tạo qua CLI (`railway variables set`, `railway add`) hoặc Dashboard (`${{Redis.REDIS_URL}}`). | Khai báo `envVars` ngay trong YAML với cơ chế an toàn cho secret (`generateValue: true` hoặc `sync: false`) và liên kết `REDIS_URL` trực tiếp từ service Redis cùng file qua `fromService`. |
+| **Vì sao khác nhau?** | Triết lý của Railway ưu tiên quy trình nhanh gọn theo từng service (`railway up`), tự động phát hiện cấu hình và ghép service trên Dashboard/CLI. | Triết lý của Render Blueprint hướng tới IaC đồng bộ từ Git, chỉ cần connect repo là dựng lại toàn bộ hạ tầng (app + Redis + env). |
+
+### Exercise 3.3: Pipeline CI/CD GCP Cloud Run (`03-cloud-deployment/production-cloud-run/`)
+
+Đọc `cloudbuild.yaml` và `service.yaml`, pipeline CI/CD tự động khi push lên nhánh `main` đi qua 4 bước tuần tự:
+1. **`test`:** Chạy container `python:3.11-slim`, cài `requirements.txt` cùng `pytest` và chạy toàn bộ unit test (`pytest tests/ -v`).
+2. **`build`:** Sau khi test pass (`waitFor: [test]`), dùng `gcr.io/cloud-builders/docker` build image gắn tag `$COMMIT_SHA` và `latest` (tận dụng `--cache-from` để dùng layer cache).
+3. **`push`:** Đẩy các image vừa build lên Google Container Registry (`gcr.io/$PROJECT_ID/ai-agent`).
+4. **`deploy`:** Dùng `gcloud run deploy` triển khai image `$COMMIT_SHA` lên Cloud Run (`asia-southeast1`, `min-instances=1` tránh cold start, `max-instances=10`, `512Mi` RAM, lấy secret từ Google Secret Manager). Ngoài ra `service.yaml` định nghĩa cấu hình Knative Service IaC (concurrency 80 req/instance, `livenessProbe` `/health` và `startupProbe` `/ready`).
+
+---
+
 ## Part 4: API Security
 
 ### Exercise 4.1: API Key Authentication (`04-api-gateway/develop/app.py`)
