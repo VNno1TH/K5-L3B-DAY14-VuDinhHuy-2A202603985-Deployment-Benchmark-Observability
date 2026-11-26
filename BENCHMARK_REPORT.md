@@ -94,36 +94,38 @@ Chạy `--requests 300 --concurrency 20` khi thay đổi `MOCK_SLOW_RATE` (`repo
 
 ### 4.1 Screenshot
 
-- [ ] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals)
-- [ ] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian)
-- [ ] Một trace lỗi trong Jaeger (có event `exception`)
-- [ ] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**
+- [x] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals): [`screenshots/grafana-dashboard.png`](screenshots/grafana-dashboard.png)
+- [x] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian): [`screenshots/jaeger-slow-trace.png`](screenshots/jaeger-slow-trace.png)
+- [x] Một trace lỗi trong Jaeger (có event `exception`): [`screenshots/jaeger-error-trace.png`](screenshots/jaeger-error-trace.png)
+- [x] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**: [`screenshots/prometheus-alert-firing.png`](screenshots/prometheus-alert-firing.png)
 
 ### 4.2 Thí nghiệm "phá hệ thống"
 
 | # | Thay đổi | Alert nào firing | Thời gian từ lúc đổi → firing | Panel nào phản ánh rõ nhất |
 | --- | --- | --- | --- | --- |
-| A | `MOCK_ERROR_RATE=0.2` | | | |
-| B | `MOCK_SLOW_RATE=0.3` | | | |
-| C | `LLM_MODEL=mock-llm-large` | | | |
-| D | `docker pause` 1 instance | | | |
-| E | `AGENT_VERSION=v1` | | | |
+| A | `MOCK_ERROR_RATE=0.2` | `AgentHighErrorRate` (`severity: critical`, đo thực tế `19.64%` > ngưỡng `5%`) | ~1 phút 15 giây (`for: 1m` + scrape interval 15s) | `Error rate`, `Requests/s theo status code`, `LLM calls theo kết quả` |
+| B | `MOCK_SLOW_RATE=0.3` | `AgentHighLatencyP95` (`severity: warning`, đo thực tế `p95 = 1.95 s` > ngưỡng `1 s`) | ~2 phút 15 giây (`for: 2m` + scrape interval 15s) | `Latency p95`, `Latency /ask — p50 / p95 / p99` |
+| C | `LLM_MODEL=mock-llm-large` | `LLMCostBurnRateHigh` (`severity: warning`, đo thực tế `$44.70/giờ` > ngưỡng `$2/giờ`) | ~2 phút 15 giây (`for: 2m` + scrape interval 15s) | `Cost burn rate (USD/giờ)`, `LLM cost (1h)`, `LLM latency p95 theo model` |
+| D | `docker pause` 1 instance | `AgentInstanceDown` (`severity: critical`, `up{job="agent"} == 0`) | ~35–45 giây (`for: 30s` + scrape interval 15s) | `Instances up`, `Requests/s theo instance` |
+| E | `AGENT_VERSION=v1` | Không có alert nào firing | — | `Phiên bản đang chạy` (chỉ thấy label `version="v1"`, nhưng Golden Signals vẫn bình thường) |
 
 **Thí nghiệm E không làm alert nào firing. Bạn sẽ phát hiện loại sự cố này trong production bằng cách nào?**
 
-...
+Alert hạ tầng/SLO (error rate, latency, CPU, instance up) chỉ phát hiện được lỗi hệ thống chứ không biết câu trả lời của agent đúng hay sai (**silent quality regression**). Trong production, cần kết hợp:
+1. **CI Quality Gate trước khi deploy:** Chạy `eval/run_eval.py --min-accuracy 0.85 --baseline reports/eval_v2.json` trong `.github/workflows/eval.yml` để chặn merge/release nếu accuracy tụt hoặc có regression.
+2. **Online evaluation & feedback:** Gắn metric `agent_info{version=...}` để đối chiếu khi rollout canary, kết hợp lấy mẫu log/trace chạy LLM-as-a-Judge định kỳ và theo dõi tỷ lệ thumbs-down / fallback của người dùng cuối.
 
 ### 4.3 Debug bằng trace
 
 Chọn 1 trace chậm nhất bạn tìm được:
 
-- `trace_id`: ...
-- Tổng thời gian: ... ms
-- Span chiếm nhiều thời gian nhất: ... (... ms, ...%)
+- `trace_id`: `6ec3bed8bdda0bf0d4babb40518ca3df` (ví dụ trace lỗi tương ứng để đối chiếu: `8f48bda6b88359fd7d964e432a42a421`, HTTP `503`, `267.6 ms`)
+- Tổng thời gian: `1997.84 ms` (span gốc `POST /ask`; dòng log `http_request` ghi `1996.7 ms`)
+- Span chiếm nhiều thời gian nhất: `chat mock-llm-large` (`1972.84 ms`, **98.7%** tổng thời gian; `agent.retrieve_context` chỉ mất `20.68 ms`, chiếm `1.0%`)
 - Dòng log tương ứng (grep theo `trace_id`):
 
 ```json
-
+{"ts": "2026-11-26T15:05:01.781687+00:00", "level": "INFO", "service": "observable-agent", "instance": "4fe9c62f42f2", "event": "http_request", "trace_id": "6ec3bed8bdda0bf0d4babb40518ca3df", "span_id": "1c568bd5720a3b69", "request_id": "e7fe9836e39c", "method": "POST", "route": "/ask", "status": 200, "ms": 1996.7}
 ```
 
 ---
@@ -132,21 +134,22 @@ Chọn 1 trace chậm nhất bạn tìm được:
 
 | Số instance | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Failures |
 | --- | --- | --- | --- | --- | --- |
-| 1 | | | | | |
-| 3 | | | | | |
+| 1 | 59.69 (`POST /ask`; Aggregated: 65.83) | 200 | 290 | 1700 | 61 / 7124 (0.86%) |
+| 3 | 59.72 (`POST /ask`; Aggregated: 65.76) | 190 | 250 | 1700 | 61 / 7115 (0.86%) |
 
 **Giải thích kết quả:** Scale có cải thiện p95 không? Nút thắt nằm ở đâu?
 
-...
+- Scale từ 1 lên 3 instance chỉ giảm nhẹ `p95` từ `290 ms` xuống `250 ms` (và `p50` từ `200 ms` xuống `190 ms`), trong khi RPS gần như giữ nguyên (`59.69` vs `59.72` req/s) và `p99` vẫn là `1700 ms`.
+- **Nút thắt nằm ở thời gian chờ I/O của mock LLM (`asyncio.sleep`) và `wait_time` cố định phía Locust (`100 users` gửi ở tốc độ ~60 RPS):** Mỗi coroutine FastAPI xử lý I/O bất đồng bộ rất nhẹ nên 1 instance đã dư sức phục vụ 60 RPS mà chưa chạm ngưỡng bão hòa CPU/event loop (như đã đo ở mục 2.1, 1 process chịu được tới >110 RPS ở concurrency 50). Do đó, phần lớn độ trễ (`~190 ms` bình thường và `~1700 ms` tail latency) đến từ upstream mock LLM chứ không phải CPU của agent; thêm instance chỉ giảm nhẹ nhiễu queueing ở `p95` chứ không thể rút ngắn thời gian chờ LLM hay cải thiện `p99`.
 
 ---
 
 ## 6. Kết luận
 
 - 3 điều bạn học được về benchmark & observability:
-  1. ...
-  2. ...
-  3. ...
+  1. **Average che giấu tail latency:** Chỉ 3–10% request chậm đã đẩy `p99`/`p95` vượt 1.6 giây trong khi `avg` vẫn dưới 310 ms, nên SLO bắt buộc phải đặt theo `p95`/`p99`.
+  2. **Observability cần đủ 3 trụ cột (Metrics + Traces + Structured Logs):** Prometheus & Grafana phát hiện *khi nào* hệ thống bất thường (Golden Signals + Alert), Jaeger trace chỉ ra *bước nào* chậm (`chat mock-llm` chiếm 98.7%), còn JSON log gắn `trace_id` giúp grep chi tiết request cụ thể.
+  3. **Hạ tầng tốt không thay thế được Quality Gate:** Alert hạ tầng không phát hiện được model/prompt regression (`AGENT_VERSION=v1`); cần eval tự động (`run_eval.py`) chặn trên CI trước khi deploy.
 - Nếu đưa agent này lên production thật, bạn sẽ thêm metric / alert nào nữa?
-
-...
+  - **Metrics:** Tỷ lệ cache hit (Redis), số request bị rate-limit (`429`) hoặc vượt budget (`402`), phân bố độ dài context/retrieval score, và token usage theo từng `user_id`/tenant.
+  - **Alerts:** Alert khi Redis readiness fail / latency Redis tăng cao, alert khi tỷ lệ `429`/`402` tăng đột biến (dấu hiệu bị abuse hoặc budget sắp cạn), và alert chất lượng dựa trên online eval / user feedback tụt dưới ngưỡng SLO.

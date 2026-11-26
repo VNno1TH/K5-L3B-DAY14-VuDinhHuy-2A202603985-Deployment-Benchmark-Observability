@@ -475,3 +475,14 @@ Total messages: 10
   🎉 PASS 12/12 — PRODUCTION READY! Deploy nào!
 ================================================================
 ```
+
+---
+
+## AI log
+
+| Giai đoạn | Mục đích sử dụng AI | Công cụ / Model | Ghi chú xác minh |
+| --- | --- | --- | --- |
+| Part 1–5 | Hướng dẫn chạy thử nghiệm, đối chiếu log và tổng hợp câu trả lời vào `MISSION_ANSWERS.md` | Antigravity AI Assistant | Đã tự chạy lệnh trên máy local & Docker để lấy output thực tế |
+| Part 6 | Hoàn thiện các `TODO` (`auth.py`, `rate_limiter.py`, `cost_guard.py`, `redis_client.py`, `Dockerfile`, `render.yaml`) và kiểm tra `check_production_ready.py` | Antigravity AI Assistant | Đã xác minh chạy `python check_production_ready.py` đạt `PASS 12/12` (43/43 checks) |
+| Part 3 / CP6 | Hỗ trợ debug cấu hình deploy Render (`render.yaml`, `REDIS_URL`, kiểm tra `/health`, `/ready`, `/ask`) | Antigravity AI Assistant | Đã kiểm chứng trực tiếp bằng `curl` tới `https://day14-production-agent-zb57.onrender.com` |
+| Part 7 (CP7–CP8) | Thêm metric `agent_question_length_chars`, bổ sung KB cho `mock_llm.py`, sửa `PYTHONUSERBASE` trong `Dockerfile`, chạy Locust/chaos và tổng hợp `BENCHMARK_REPORT.md` | Antigravity AI Assistant | Mọi con số đều đối chiếu trực tiếp từ `reports/*.json`, `benchmark-results/*.csv`, Prometheus & Jaeger |
